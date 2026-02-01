@@ -58,9 +58,9 @@ Application starts at: `http://localhost:8080`
 
 | Method | Endpoint | Description | Status Codes |
 |--------|----------|-------------|--------------|
-| POST | `/v1/plan` | Create a new plan | 201, 400, 409 |
-| GET | `/v1/plan/{objectId}` | Retrieve a plan | 200, 304, 404 |
-| DELETE | `/v1/plan/{objectId}` | Delete a plan | 204, 404 |
+| POST | `/api/v1/plan` | Create a new plan | 201, 400, 409 |
+| GET | `/api/v1/plan/{objectId}` | Retrieve a plan | 200, 304, 404 |
+| DELETE | `/api/v1/plan/{objectId}` | Delete a plan | 204, 404 |
 
 ## 📝 API Usage
 
