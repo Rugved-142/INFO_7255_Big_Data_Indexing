@@ -1,0 +1,53 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Plan",
+  "type": "object",
+  "properties": {
+    "objectId": { "type": "string" },
+    "objectType": { "type": "string", "enum": ["plan"] },
+    "_org": { "type": "string" },
+    "planType": { "type": "string" },
+    "creationDate": { "type": "string" },
+    "planCostShares": { "$ref": "#/definitions/membercostshare" },
+    "linkedPlanServices": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/planservice" }
+    }
+  },
+  "required": ["objectId", "objectType", "_org", "planType", "creationDate", "planCostShares"],
+
+  "definitions": {
+    "membercostshare": {
+      "type": "object",
+      "properties": {
+        "objectId": { "type": "string" },
+        "objectType": { "type": "string", "enum": ["membercostshare"] },
+        "_org": { "type": "string" },
+        "deductible": { "type": "integer" },
+        "copay": { "type": "integer" }
+      },
+      "required": ["objectId", "objectType", "_org", "deductible", "copay"]
+    },
+    "service": {
+      "type": "object",
+      "properties": {
+        "objectId": { "type": "string" },
+        "objectType": { "type": "string", "enum": ["service"] },
+        "_org": { "type": "string" },
+        "name": { "type": "string" }
+      },
+      "required": ["objectId", "objectType", "_org", "name"]
+    },
+    "planservice": {
+      "type": "object",
+      "properties": {
+        "objectId": { "type": "string" },
+        "objectType": { "type": "string", "enum": ["planservice"] },
+        "_org": { "type": "string" },
+        "linkedService": { "$ref": "#/definitions/service" },
+        "planserviceCostShares": { "$ref": "#/definitions/membercostshare" }
+      },
+      "required": ["objectId", "objectType", "_org", "linkedService", "planserviceCostShares"]
+    }
+  }
+}
