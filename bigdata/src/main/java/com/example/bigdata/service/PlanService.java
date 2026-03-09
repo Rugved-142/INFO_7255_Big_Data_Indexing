@@ -2,6 +2,7 @@ package com.example.bigdata.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
@@ -65,5 +66,39 @@ public class PlanService {
         }catch(Exception e){
             throw new RuntimeException("Failed to generate etag",e);
         }
+    }
+
+    public String mergePlan(String existingJson, String patchJson) {
+        try {
+            JsonNode existingNode = objectMapper.readTree(existingJson);
+            JsonNode patchNode = objectMapper.readTree(patchJson);
+
+            JsonNode mergedNode = mergeNodes(existingNode, patchNode);
+            return objectMapper.writeValueAsString(mergedNode);
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to merge plan", e);
+        }
+    }
+
+    private JsonNode mergeNodes(JsonNode existingNode, JsonNode patchNode) {
+        ObjectNode merged = existingNode.deepCopy();
+
+        patchNode.fieldNames().forEachRemaining(fieldName -> {
+            JsonNode patchValue = patchNode.get(fieldName);
+
+            if (patchValue.isNull()) {
+                // RFC 7386: null means remove the field
+                merged.remove(fieldName);
+            } else if (patchValue.isObject() && merged.has(fieldName) && merged.get(fieldName).isObject()) {
+                // Recursively merge nested objects
+                JsonNode mergedChild = mergeNodes(merged.get(fieldName), patchValue);
+                merged.set(fieldName, mergedChild);
+            } else {
+                // Overwrite with new value
+                merged.set(fieldName, patchValue);
+            }
+        });
+
+        return merged;
     }
 }
