@@ -51,7 +51,7 @@ public class PlanController {
                 .body(Map.of("message", "Plan created successfully", "objectId", objectId));
     }
 
-    @RequestMapping("/{objectId}")
+    @GetMapping("/{objectId}")
     public ResponseEntity<Object> getPlan(@PathVariable String objectId, @RequestHeader(value = HttpHeaders.IF_NONE_MATCH, required = false) String ifNoneMatch){
 
         if(!planService.planExist(objectId)){
@@ -80,17 +80,97 @@ public class PlanController {
     @DeleteMapping("/{objectId}")
     public ResponseEntity<Object> deletePlan(@PathVariable String objectId) {
 
-        // 1. Check if plan exists
+
         if (!planService.planExist(objectId)) {
             return ResponseEntity
                     .status(HttpStatus.NOT_FOUND)
                     .body(Map.of("error", "Plan not found with id: " + objectId));
         }
 
-        // 2. Delete from Redis
         planService.deletePlan(objectId);
 
-        // 3. Return 204 No Content
         return ResponseEntity.noContent().build();
+    }
+
+    @PutMapping(value = "/{objectId}", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<Object> updatePlan(
+            @PathVariable String objectId,
+            @RequestBody String planJson,
+            @RequestHeader(value = HttpHeaders.IF_MATCH, required = true) String ifMatch) {
+        if (!planService.planExist(objectId)) {
+            return ResponseEntity
+                    .status(HttpStatus.NOT_FOUND)
+                    .body(Map.of("error", "Plan not found with id: " + objectId));
+        }
+
+        String currentPlanJson = planService.getPlan(objectId);
+        String currentETag = planService.generateEtag(currentPlanJson);
+        if (!currentETag.equals(ifMatch)) {
+            return ResponseEntity
+                    .status(HttpStatus.PRECONDITION_FAILED)
+                    .body(Map.of("error", "ETag mismatch. Plan has been modified since last read."));
+        }
+
+        Set<ValidationMessage> errors = jsonSchemaValidator.validate(planJson);
+        if (!errors.isEmpty()) {
+            return ResponseEntity
+                    .status(HttpStatus.BAD_REQUEST)
+                    .body(Map.of("error", "Schema validation failed", "details", jsonSchemaValidator.getValidationErrors(planJson)));
+        }
+
+        String bodyObjectId = planService.extractObjectId(planJson);
+        if (!objectId.equals(bodyObjectId)) {
+            return ResponseEntity
+                    .status(HttpStatus.BAD_REQUEST)
+                    .body(Map.of("error", "ObjectId in path does not match objectId in body"));
+        }
+
+        planService.savePlan(objectId, planJson);
+
+        String newETag = planService.generateEtag(planJson);
+
+        return ResponseEntity
+                .status(HttpStatus.OK)
+                .eTag(newETag)
+                .body(Map.of("message", "Plan updated successfully", "objectId", objectId));
+    }
+    @PatchMapping(value = "/{objectId}", consumes = "application/merge-patch+json", produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<Object> patchPlan(
+            @PathVariable String objectId,
+            @RequestBody String patchJson,
+            @RequestHeader(value = HttpHeaders.IF_MATCH, required = true) String ifMatch) {
+
+        if (!planService.planExist(objectId)) {
+            return ResponseEntity
+                    .status(HttpStatus.NOT_FOUND)
+                    .body(Map.of("error", "Plan not found with id: " + objectId));
+        }
+
+        String currentPlanJson = planService.getPlan(objectId);
+        String currentETag = planService.generateEtag(currentPlanJson);
+
+        if (!currentETag.equals(ifMatch)) {
+            return ResponseEntity
+                    .status(HttpStatus.PRECONDITION_FAILED)
+                    .body(Map.of("error", "ETag mismatch. Plan has been modified since last read."));
+        }
+
+        String mergedJson = planService.mergePlan(currentPlanJson, patchJson);
+
+        Set<ValidationMessage> errors = jsonSchemaValidator.validate(mergedJson);
+        if (!errors.isEmpty()) {
+            return ResponseEntity
+                    .status(HttpStatus.BAD_REQUEST)
+                    .body(Map.of("error", "Schema validation failed after merge", "details", jsonSchemaValidator.getValidationErrors(mergedJson)));
+        }
+
+        planService.savePlan(objectId, mergedJson);
+
+        String newETag = planService.generateEtag(mergedJson);
+
+        return ResponseEntity
+                .status(HttpStatus.OK)
+                .eTag(newETag)
+                .body(Map.of("message", "Plan patched successfully", "objectId", objectId));
     }
 }
