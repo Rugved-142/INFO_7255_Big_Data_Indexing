@@ -1,6 +1,7 @@
 package com.example.bigdata.controller;
 
 import com.example.bigdata.service.JsonSchemaValidator;
+import com.example.bigdata.service.MessagePublisher;
 import com.example.bigdata.service.PlanService;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.networknt.schema.ValidationMessage;
@@ -22,6 +23,8 @@ public class PlanController {
     private PlanService planService;
     @Autowired
     private JsonSchemaValidator jsonSchemaValidator;
+    @Autowired
+    private MessagePublisher messagePublisher;
 
     @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<Object> createPlan(@RequestBody String planJson) throws JsonProcessingException {
@@ -42,6 +45,7 @@ public class PlanController {
         }
 
         planService.savePlan(objectId, planJson);
+        messagePublisher.publishCreate(planJson);
 
         String eTag = planService.generateEtag(planJson);
 
@@ -80,13 +84,13 @@ public class PlanController {
     @DeleteMapping("/{objectId}")
     public ResponseEntity<Object> deletePlan(@PathVariable String objectId) {
 
-
         if (!planService.planExist(objectId)) {
             return ResponseEntity
                     .status(HttpStatus.NOT_FOUND)
                     .body(Map.of("error", "Plan not found with id: " + objectId));
         }
 
+        messagePublisher.publishDelete(objectId);
         planService.deletePlan(objectId);
 
         return ResponseEntity.noContent().build();
@@ -126,6 +130,7 @@ public class PlanController {
         }
 
         planService.savePlan(objectId, planJson);
+        messagePublisher.publishUpdate(planJson);
 
         String newETag = planService.generateEtag(planJson);
 
@@ -134,6 +139,7 @@ public class PlanController {
                 .eTag(newETag)
                 .body(Map.of("message", "Plan updated successfully", "objectId", objectId));
     }
+
     @PatchMapping(value = "/{objectId}", consumes = "application/merge-patch+json", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<Object> patchPlan(
             @PathVariable String objectId,
@@ -165,6 +171,7 @@ public class PlanController {
         }
 
         planService.savePlan(objectId, mergedJson);
+        messagePublisher.publishUpdate(mergedJson);
 
         String newETag = planService.generateEtag(mergedJson);
 
