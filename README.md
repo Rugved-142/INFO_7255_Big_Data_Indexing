@@ -9,9 +9,9 @@ A RESTful API for managing medical insurance plans with JSON Schema validation, 
 | Java 17 | Programming Language |
 | Spring Boot 3.4.1 | REST API Framework |
 | Redis | Key-Value Data Store (decomposed storage) |
-| Elasticsearch 8.17.0 | Parent-Child Search & Indexing |
+| Elasticsearch 8.17.0 | Parent-Child Search Index |
 | Kibana 8.17.0 | Elasticsearch Query UI |
-| RabbitMQ | Message Queue (async indexing) |
+| RabbitMQ 3.13 | Message Queue |
 | JSON Schema | Payload Validation |
 | Spring Security + OAuth2 | Bearer Token Authentication (RS256) |
 | Google IDP | Identity Provider for JWT Signing |
@@ -26,11 +26,11 @@ A RESTful API for managing medical insurance plans with JSON Schema validation, 
 - ✅ ETag-based conditional read (`If-None-Match` → `304 Not Modified`)
 - ✅ ETag-based conditional write (`If-Match` → `412 Precondition Failed`)
 - ✅ Decomposed Redis key-value storage with parent-child relationships
-- ✅ Cascaded delete from Redis and Elasticsearch
+- ✅ Cascaded delete from both Redis and Elasticsearch
 - ✅ Elasticsearch parent-child indexing with `join` field
-- ✅ `has_parent` and `has_child` search queries via Kibana
+- ✅ Parent-child search via `has_parent` and `has_child` queries in Kibana
 - ✅ PATCH propagation all the way to the Elasticsearch index
-- ✅ RabbitMQ message queue for async Elasticsearch indexing
+- ✅ RabbitMQ message queue for async indexing (API → Queue → Consumer → Elasticsearch)
 - ✅ Bearer token authentication with Google IDP (RS256)
 - ✅ API versioning (`/v1/`)
 
@@ -39,16 +39,14 @@ A RESTful API for managing medical insurance plans with JSON Schema validation, 
 ```
 Client Request
     ↓
-Spring Boot API (validation, ETags, security)
+Spring Boot API (validates JWT, schema, ETags)
     ↓
-    ├── Redis (primary data store — decomposed objects)
-    └── RabbitMQ (publish message)
+    ├── Redis (primary store — decomposed objects + relationships)
+    └── RabbitMQ (publishes CREATE/UPDATE/DELETE messages)
             ↓
         Queue Consumer (listener)
             ↓
-        Elasticsearch (parent-child index)
-            ↓
-        Kibana (search & query UI)
+        Elasticsearch (parent-child index — search via Kibana)
 ```
 
 ## 🚀 Getting Started
@@ -86,12 +84,22 @@ This starts Redis, RabbitMQ, Elasticsearch, and Kibana. Verify all are running:
 docker ps
 ```
 
-| Service | URL | Credentials |
-|---------|-----|-------------|
-| Redis | `localhost:6379` | - |
-| RabbitMQ UI | `http://localhost:15672` | guest / guest |
-| Elasticsearch | `http://localhost:9200` | - |
-| Kibana | `http://localhost:5601` | - |
+You should see 4 containers:
+| Container | Port | Purpose |
+|-----------|------|---------|
+| redis-bigdata | 6379 | Key-value store |
+| rabbitmq-bigdata | 5672, 15672 | Message queue + Management UI |
+| elasticsearch-bigdata | 9200 | Search index |
+| kibana-bigdata | 5601 | Elasticsearch query UI |
+
+Verify services:
+```bash
+redis-cli ping                       # Should return PONG
+curl http://localhost:9200            # Should return ES cluster info
+```
+
+- RabbitMQ UI: `http://localhost:15672` (guest / guest)
+- Kibana UI: `http://localhost:5601`
 
 ### 4. Run the Application
 ```bash
@@ -132,7 +140,7 @@ Requests without a valid token will receive `401 Unauthorized`.
 | GET | `/api/v1/plan/{objectId}` | Retrieve a plan | 200, 304, 404 |
 | PUT | `/api/v1/plan/{objectId}` | Full update (requires `If-Match`) | 200, 400, 404, 412 |
 | PATCH | `/api/v1/plan/{objectId}` | Partial update via Merge Patch (requires `If-Match`) | 200, 400, 404, 412 |
-| DELETE | `/api/v1/plan/{objectId}` | Delete a plan (cascaded) | 204, 404 |
+| DELETE | `/api/v1/plan/{objectId}` | Delete a plan | 204, 404 |
 
 ## 📝 API Usage
 
@@ -183,15 +191,13 @@ curl -X POST http://localhost:8080/api/v1/plan \
 }
 ```
 
-Creates decomposed entries in Redis, publishes to RabbitMQ, and indexes 5 documents in Elasticsearch with parent-child relationships.
-
 ### Get Plan (GET)
 ```bash
 curl http://localhost:8080/api/v1/plan/12xvxc345ssdsds-508 \
   -H "Authorization: Bearer <token>"
 ```
 
-**Response:** `200 OK` + `ETag` header + Full reassembled Plan JSON
+**Response:** `200 OK` + `ETag` header + Plan JSON
 
 ### Conditional Get (304 Not Modified)
 ```bash
@@ -208,10 +214,10 @@ curl -X PUT http://localhost:8080/api/v1/plan/12xvxc345ssdsds-508 \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer <token>" \
   -H 'If-Match: "<ETag-from-GET>"' \
-  -d '{ ... full plan JSON ... }'
+  -d '{ ... full plan JSON with changes ... }'
 ```
 
-**Response:** `200 OK` + new `ETag` header. Updates Redis and re-indexes to Elasticsearch via queue.
+**Response:** `200 OK` + new `ETag` header
 
 ### Patch Plan - Partial Update (PATCH)
 ```bash
@@ -220,17 +226,11 @@ curl -X PATCH http://localhost:8080/api/v1/plan/12xvxc345ssdsds-508 \
   -H "Authorization: Bearer <token>" \
   -H 'If-Match: "<ETag-from-GET>"' \
   -d '{
-    "planCostShares": {
-      "deductible": 5000,
-      "_org": "example.com",
-      "copay": 50,
-      "objectId": "1234vxc2324sdf-501",
-      "objectType": "membercostshare"
-    }
+    "planType": "inNetwork"
   }'
 ```
 
-**Response:** `200 OK` + new `ETag` header. Merges changes, updates Redis, and propagates all the way to the Elasticsearch index.
+**Response:** `200 OK` + new `ETag` header
 
 ### Delete Plan (DELETE)
 ```bash
@@ -238,13 +238,29 @@ curl -X DELETE http://localhost:8080/api/v1/plan/12xvxc345ssdsds-508 \
   -H "Authorization: Bearer <token>"
 ```
 
-**Response:** `204 No Content`. Cascaded delete removes all child objects from Redis and all documents from Elasticsearch.
+**Response:** `204 No Content`
 
-## 🔍 Elasticsearch Parent-Child Queries
+## 🔍 Elasticsearch Parent-Child Search
 
-Use Kibana Dev Tools (`http://localhost:5601` → Dev Tools) to run search queries:
+Search is done directly via Kibana Dev Tools at `http://localhost:5601`. No custom search API is needed.
 
-### View All Indexed Documents
+### Index Structure
+
+The `plans` index uses a `join` field to model the hierarchy:
+
+```
+plan
+├── membercostshare (child of plan)
+└── planservice (child of plan)
+    ├── linkedservice (child of planservice)
+    └── planservicecostshare (child of planservice)
+```
+
+All documents within a plan share the same `routing` key (the plan's `objectId`), which ensures parent and child documents reside on the same shard.
+
+### Example Queries (Kibana Dev Tools)
+
+**Get all indexed documents:**
 ```
 GET /plans/_search
 {
@@ -254,7 +270,7 @@ GET /plans/_search
 }
 ```
 
-### Find Children of a Plan (has_parent)
+**Find children of a plan (has_parent):**
 ```
 GET /plans/_search
 {
@@ -269,7 +285,7 @@ GET /plans/_search
 }
 ```
 
-### Find Plans with High Deductible Children (has_child)
+**Find plans with a membercostshare deductible > 1000 (has_child):**
 ```
 GET /plans/_search
 {
@@ -286,7 +302,7 @@ GET /plans/_search
 }
 ```
 
-### View Specific Document with Routing
+**Get a specific child document:**
 ```
 GET /plans/_doc/1234vxc2324sdf-501?routing=12xvxc345ssdsds-508
 ```
@@ -334,29 +350,55 @@ bigdata/
 
 ## 🧪 Testing Checklist
 
+### API Tests (Postman)
+
 | Test | Expected Result |
 |------|-----------------|
 | Any request without Bearer token | 401 Unauthorized |
 | POST valid plan | 201 Created + ETag |
-| POST → check `redis-cli KEYS "*"` | 7 keys (5 objects + 2 children sets) |
-| POST → check Kibana `match_all` | 5 documents with parent-child joins |
 | POST duplicate plan | 409 Conflict |
 | POST invalid JSON | 400 Bad Request |
-| GET existing plan | 200 OK + ETag + full reassembled JSON |
+| GET existing plan | 200 OK + ETag |
 | GET with matching ETag (`If-None-Match`) | 304 Not Modified |
 | GET non-existent plan | 404 Not Found |
 | PUT with valid `If-Match` ETag | 200 OK + new ETag |
 | PUT with stale ETag | 412 Precondition Failed |
-| PUT → check Kibana | Updated values in index |
+| PUT with invalid JSON | 400 Bad Request |
+| PUT with mismatched objectId | 400 Bad Request |
 | PATCH with valid `If-Match` ETag | 200 OK + new ETag |
 | PATCH with stale ETag | 412 Precondition Failed |
-| PATCH → check Kibana for specific doc | Updated values in index (propagation verified) |
 | PATCH with wrong Content-Type | 415 Unsupported Media Type |
+| PATCH that breaks schema after merge | 400 Bad Request |
 | DELETE existing plan | 204 No Content |
-| DELETE → check `redis-cli KEYS "*"` | empty array |
-| DELETE → check Kibana `match_all` | 0 hits |
-| `has_parent` query in Kibana | Returns child documents |
-| `has_child` query in Kibana | Returns parent plan |
+| DELETE non-existent plan | 404 Not Found |
+
+### Redis Tests (redis-cli)
+
+| Test | Expected Result |
+|------|-----------------|
+| `KEYS "*"` after POST | 7 keys (5 objects + 2 children sets) |
+| `GET "plan:..."` | Flat fields only (no nested objects) |
+| `SMEMBERS "plan:...:children"` | Child relationships with field names |
+| `KEYS "*"` after DELETE | (empty array) |
+
+### Elasticsearch Tests (Kibana Dev Tools)
+
+| Test | Expected Result |
+|------|-----------------|
+| `match_all` after POST | 5 documents with parent-child join fields |
+| `has_parent` query | Returns direct children of plan |
+| `has_child` query | Returns plan matching child criteria |
+| PATCH then check specific doc | Updated fields visible in index |
+| `match_all` after DELETE | 0 hits |
+
+### RabbitMQ Tests
+
+| Test | Expected Result |
+|------|-----------------|
+| POST a plan | Console: `>>> CREATE received — indexing to Elasticsearch` |
+| PUT/PATCH a plan | Console: `>>> UPDATE received — re-indexing to Elasticsearch` |
+| DELETE a plan | Console: `>>> DELETE received — removing from Elasticsearch` |
+| RabbitMQ UI (`localhost:15672`) | Connections: 1, Queues: 1, Consumers: 1 |
 
 ## 👤 Author
 
