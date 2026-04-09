@@ -30,7 +30,7 @@ public class PlanController {
     public ResponseEntity<Object> createPlan(@RequestBody String planJson) throws JsonProcessingException {
 
         Set<ValidationMessage> errors = jsonSchemaValidator.validate(planJson);
-        if(!errors.isEmpty()){
+        if (!errors.isEmpty()) {
             return ResponseEntity
                     .status(HttpStatus.BAD_REQUEST)
                     .body(Map.of("error", "Schema validation failed", "details", jsonSchemaValidator.getValidationErrors(planJson)));
@@ -47,7 +47,8 @@ public class PlanController {
         planService.savePlan(objectId, planJson);
         messagePublisher.publishCreate(planJson);
 
-        String eTag = planService.generateEtag(planJson);
+        String savedPlan = planService.getPlan(objectId);
+        String eTag = planService.generateEtag(savedPlan);
 
         return ResponseEntity
                 .status(HttpStatus.CREATED)
@@ -56,19 +57,18 @@ public class PlanController {
     }
 
     @GetMapping("/{objectId}")
-    public ResponseEntity<Object> getPlan(@PathVariable String objectId, @RequestHeader(value = HttpHeaders.IF_NONE_MATCH, required = false) String ifNoneMatch){
+    public ResponseEntity<Object> getPlan(@PathVariable String objectId, @RequestHeader(value = HttpHeaders.IF_NONE_MATCH, required = false) String ifNoneMatch) {
 
-        if(!planService.planExist(objectId)){
+        if (!planService.planExist(objectId)) {
             return ResponseEntity
                     .status(HttpStatus.NOT_FOUND)
                     .body(Map.of("error", "Plan does not exist with id: " + objectId));
         }
 
         String planJson = planService.getPlan(objectId);
-
         String currentETag = planService.generateEtag(planJson);
 
-        if(ifNoneMatch != null && ifNoneMatch.equals(currentETag)){
+        if (ifNoneMatch != null && ifNoneMatch.equals(currentETag)) {
             return ResponseEntity
                     .status(HttpStatus.NOT_MODIFIED)
                     .build();
@@ -79,7 +79,6 @@ public class PlanController {
                 .eTag(currentETag)
                 .body(planJson);
     }
-
 
     @DeleteMapping("/{objectId}")
     public ResponseEntity<Object> deletePlan(@PathVariable String objectId) {
@@ -101,6 +100,7 @@ public class PlanController {
             @PathVariable String objectId,
             @RequestBody String planJson,
             @RequestHeader(value = HttpHeaders.IF_MATCH, required = true) String ifMatch) {
+
         if (!planService.planExist(objectId)) {
             return ResponseEntity
                     .status(HttpStatus.NOT_FOUND)
@@ -132,7 +132,8 @@ public class PlanController {
         planService.savePlan(objectId, planJson);
         messagePublisher.publishUpdate(planJson);
 
-        String newETag = planService.generateEtag(planJson);
+        String savedPlan = planService.getPlan(objectId);
+        String newETag = planService.generateEtag(savedPlan);
 
         return ResponseEntity
                 .status(HttpStatus.OK)
@@ -173,7 +174,8 @@ public class PlanController {
         planService.savePlan(objectId, mergedJson);
         messagePublisher.publishUpdate(mergedJson);
 
-        String newETag = planService.generateEtag(mergedJson);
+        String savedPlan = planService.getPlan(objectId);
+        String newETag = planService.generateEtag(savedPlan);
 
         return ResponseEntity
                 .status(HttpStatus.OK)
