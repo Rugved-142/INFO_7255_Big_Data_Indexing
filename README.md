@@ -1,6 +1,6 @@
 # INFO 7255 - Big Data Indexing
 
-A RESTful API for managing medical insurance plans with JSON Schema validation, ETag-based conditional operations, Redis storage, and OAuth2 security with Google IDP.
+A RESTful API for managing medical insurance plans with JSON Schema validation, ETag-based conditional operations, decomposed Redis storage, Elasticsearch parent-child indexing, RabbitMQ message queue, and OAuth2 security with Google IDP.
 
 ## 🛠 Tech Stack
 
@@ -8,11 +8,14 @@ A RESTful API for managing medical insurance plans with JSON Schema validation, 
 |------------|---------|
 | Java 17 | Programming Language |
 | Spring Boot 3.4.1 | REST API Framework |
-| Redis | Key-Value Data Store |
+| Redis | Key-Value Data Store (decomposed storage) |
+| Elasticsearch 8.17.0 | Parent-Child Search & Indexing |
+| Kibana 8.17.0 | Elasticsearch Query UI |
+| RabbitMQ | Message Queue (async indexing) |
 | JSON Schema | Payload Validation |
 | Spring Security + OAuth2 | Bearer Token Authentication (RS256) |
 | Google IDP | Identity Provider for JWT Signing |
-| Docker | Redis Container |
+| Docker | Container Orchestration |
 | Maven | Build Tool |
 
 ## 📋 Features
@@ -22,10 +25,31 @@ A RESTful API for managing medical insurance plans with JSON Schema validation, 
 - ✅ JSON Merge Patch (RFC 7386) for partial updates
 - ✅ ETag-based conditional read (`If-None-Match` → `304 Not Modified`)
 - ✅ ETag-based conditional write (`If-Match` → `412 Precondition Failed`)
-- ✅ Redis key-value storage
+- ✅ Decomposed Redis key-value storage with parent-child relationships
+- ✅ Cascaded delete from Redis and Elasticsearch
+- ✅ Elasticsearch parent-child indexing with `join` field
+- ✅ `has_parent` and `has_child` search queries via Kibana
+- ✅ PATCH propagation all the way to the Elasticsearch index
+- ✅ RabbitMQ message queue for async Elasticsearch indexing
 - ✅ Bearer token authentication with Google IDP (RS256)
-- ✅ Proper HTTP status codes
 - ✅ API versioning (`/v1/`)
+
+## 🏗 Architecture
+
+```
+Client Request
+    ↓
+Spring Boot API (validation, ETags, security)
+    ↓
+    ├── Redis (primary data store — decomposed objects)
+    └── RabbitMQ (publish message)
+            ↓
+        Queue Consumer (listener)
+            ↓
+        Elasticsearch (parent-child index)
+            ↓
+        Kibana (search & query UI)
+```
 
 ## 🚀 Getting Started
 
@@ -52,16 +76,22 @@ cd INFO_7255_Big_Data_Indexing/bigdata
 6. Add `https://oauth.pstmn.io/v1/callback` as an Authorized redirect URI
 7. Copy the **Client ID** and **Client Secret**
 
-### 3. Start Redis
+### 3. Start All Services
 ```bash
 docker compose up -d
 ```
 
-Verify Redis is running:
+This starts Redis, RabbitMQ, Elasticsearch, and Kibana. Verify all are running:
 ```bash
 docker ps
-redis-cli ping   # Should return PONG
 ```
+
+| Service | URL | Credentials |
+|---------|-----|-------------|
+| Redis | `localhost:6379` | - |
+| RabbitMQ UI | `http://localhost:15672` | guest / guest |
+| Elasticsearch | `http://localhost:9200` | - |
+| Kibana | `http://localhost:5601` | - |
 
 ### 4. Run the Application
 ```bash
@@ -102,7 +132,7 @@ Requests without a valid token will receive `401 Unauthorized`.
 | GET | `/api/v1/plan/{objectId}` | Retrieve a plan | 200, 304, 404 |
 | PUT | `/api/v1/plan/{objectId}` | Full update (requires `If-Match`) | 200, 400, 404, 412 |
 | PATCH | `/api/v1/plan/{objectId}` | Partial update via Merge Patch (requires `If-Match`) | 200, 400, 404, 412 |
-| DELETE | `/api/v1/plan/{objectId}` | Delete a plan | 204, 404 |
+| DELETE | `/api/v1/plan/{objectId}` | Delete a plan (cascaded) | 204, 404 |
 
 ## 📝 API Usage
 
@@ -153,13 +183,15 @@ curl -X POST http://localhost:8080/api/v1/plan \
 }
 ```
 
+Creates decomposed entries in Redis, publishes to RabbitMQ, and indexes 5 documents in Elasticsearch with parent-child relationships.
+
 ### Get Plan (GET)
 ```bash
 curl http://localhost:8080/api/v1/plan/12xvxc345ssdsds-508 \
   -H "Authorization: Bearer <token>"
 ```
 
-**Response:** `200 OK` + `ETag` header + Plan JSON
+**Response:** `200 OK` + `ETag` header + Full reassembled Plan JSON
 
 ### Conditional Get (304 Not Modified)
 ```bash
@@ -176,47 +208,10 @@ curl -X PUT http://localhost:8080/api/v1/plan/12xvxc345ssdsds-508 \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer <token>" \
   -H 'If-Match: "<ETag-from-GET>"' \
-  -d '{
-    "planCostShares": {
-      "deductible": 3000,
-      "_org": "example.com",
-      "copay": 23,
-      "objectId": "1234vxc2324sdf-501",
-      "objectType": "membercostshare"
-    },
-    "linkedPlanServices": [{
-      "linkedService": {
-        "_org": "example.com",
-        "objectId": "1234520xvc30asdf-502",
-        "objectType": "service",
-        "name": "Yearly physical"
-      },
-      "planserviceCostShares": {
-        "deductible": 10,
-        "_org": "example.com",
-        "copay": 0,
-        "objectId": "1234512xvc1314asdfs-503",
-        "objectType": "membercostshare"
-      },
-      "_org": "example.com",
-      "objectId": "27283xvx9asdff-504",
-      "objectType": "planservice"
-    }],
-    "_org": "example.com",
-    "objectId": "12xvxc345ssdsds-508",
-    "objectType": "plan",
-    "planType": "outOfNetwork",
-    "creationDate": "12-12-2017"
-  }'
+  -d '{ ... full plan JSON ... }'
 ```
 
-**Response:** `200 OK` + new `ETag` header
-```json
-{
-  "message": "Plan updated successfully",
-  "objectId": "12xvxc345ssdsds-508"
-}
-```
+**Response:** `200 OK` + new `ETag` header. Updates Redis and re-indexes to Elasticsearch via queue.
 
 ### Patch Plan - Partial Update (PATCH)
 ```bash
@@ -225,17 +220,17 @@ curl -X PATCH http://localhost:8080/api/v1/plan/12xvxc345ssdsds-508 \
   -H "Authorization: Bearer <token>" \
   -H 'If-Match: "<ETag-from-GET>"' \
   -d '{
-    "planType": "inNetwork"
+    "planCostShares": {
+      "deductible": 5000,
+      "_org": "example.com",
+      "copay": 50,
+      "objectId": "1234vxc2324sdf-501",
+      "objectType": "membercostshare"
+    }
   }'
 ```
 
-**Response:** `200 OK` + new `ETag` header
-```json
-{
-  "message": "Plan patched successfully",
-  "objectId": "12xvxc345ssdsds-508"
-}
-```
+**Response:** `200 OK` + new `ETag` header. Merges changes, updates Redis, and propagates all the way to the Elasticsearch index.
 
 ### Delete Plan (DELETE)
 ```bash
@@ -243,7 +238,58 @@ curl -X DELETE http://localhost:8080/api/v1/plan/12xvxc345ssdsds-508 \
   -H "Authorization: Bearer <token>"
 ```
 
-**Response:** `204 No Content`
+**Response:** `204 No Content`. Cascaded delete removes all child objects from Redis and all documents from Elasticsearch.
+
+## 🔍 Elasticsearch Parent-Child Queries
+
+Use Kibana Dev Tools (`http://localhost:5601` → Dev Tools) to run search queries:
+
+### View All Indexed Documents
+```
+GET /plans/_search
+{
+  "query": {
+    "match_all": {}
+  }
+}
+```
+
+### Find Children of a Plan (has_parent)
+```
+GET /plans/_search
+{
+  "query": {
+    "has_parent": {
+      "parent_type": "plan",
+      "query": {
+        "match_all": {}
+      }
+    }
+  }
+}
+```
+
+### Find Plans with High Deductible Children (has_child)
+```
+GET /plans/_search
+{
+  "query": {
+    "has_child": {
+      "type": "membercostshare",
+      "query": {
+        "range": {
+          "deductible": { "gt": 1000 }
+        }
+      }
+    }
+  }
+}
+```
+
+### View Specific Document with Routing
+```
+GET /plans/_doc/1234vxc2324sdf-501?routing=12xvxc345ssdsds-508
+```
 
 ## 📊 HTTP Status Codes
 
@@ -267,12 +313,17 @@ bigdata/
 │   ├── BigdataApplication.java
 │   ├── config/
 │   │   ├── RedisConfig.java
-│   │   └── SecurityConfig.java
+│   │   ├── SecurityConfig.java
+│   │   ├── RabbitMQConfig.java
+│   │   └── ElasticsearchConfig.java
 │   ├── controller/
 │   │   └── PlanController.java
 │   └── service/
 │       ├── JsonSchemaValidator.java
-│       └── PlanService.java
+│       ├── PlanService.java
+│       ├── MessagePublisher.java
+│       ├── MessageConsumer.java
+│       └── ElasticsearchIndexService.java
 ├── src/main/resources/
 │   ├── application.properties
 │   └── schema/
@@ -287,21 +338,25 @@ bigdata/
 |------|-----------------|
 | Any request without Bearer token | 401 Unauthorized |
 | POST valid plan | 201 Created + ETag |
+| POST → check `redis-cli KEYS "*"` | 7 keys (5 objects + 2 children sets) |
+| POST → check Kibana `match_all` | 5 documents with parent-child joins |
 | POST duplicate plan | 409 Conflict |
 | POST invalid JSON | 400 Bad Request |
-| GET existing plan | 200 OK + ETag |
+| GET existing plan | 200 OK + ETag + full reassembled JSON |
 | GET with matching ETag (`If-None-Match`) | 304 Not Modified |
 | GET non-existent plan | 404 Not Found |
 | PUT with valid `If-Match` ETag | 200 OK + new ETag |
 | PUT with stale ETag | 412 Precondition Failed |
-| PUT with invalid JSON | 400 Bad Request |
-| PUT with mismatched objectId | 400 Bad Request |
+| PUT → check Kibana | Updated values in index |
 | PATCH with valid `If-Match` ETag | 200 OK + new ETag |
 | PATCH with stale ETag | 412 Precondition Failed |
+| PATCH → check Kibana for specific doc | Updated values in index (propagation verified) |
 | PATCH with wrong Content-Type | 415 Unsupported Media Type |
-| PATCH that breaks schema after merge | 400 Bad Request |
 | DELETE existing plan | 204 No Content |
-| DELETE non-existent plan | 404 Not Found |
+| DELETE → check `redis-cli KEYS "*"` | empty array |
+| DELETE → check Kibana `match_all` | 0 hits |
+| `has_parent` query in Kibana | Returns child documents |
+| `has_child` query in Kibana | Returns parent plan |
 
 ## 👤 Author
 
